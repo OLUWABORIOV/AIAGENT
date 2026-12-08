@@ -40,7 +40,14 @@ module.exports = async (req, res) => {
     return res.status(204).end();
   }
 
-  if (!isAuthenticated(req)) {
+  const query = req.query || {};
+  const p = Array.isArray(query.p) ? query.p.join("/") : query.p || "";
+  if (p !== "health" && !p.startsWith("v1/")) {
+    return res.status(404).json({ detail: "Not found" });
+  }
+
+  const isPublicHealth = req.method === "GET" && p === "health";
+  if (!isPublicHealth && !isAuthenticated(req)) {
     return res
       .status(401)
       .json({ detail: "Please sign in to use this workspace." });
@@ -48,16 +55,10 @@ module.exports = async (req, res) => {
 
   const backendUrl = (process.env.BACKEND_URL || "").replace(/\/+$/, "");
   const apiKey = primaryApiKey(process.env.BACKEND_API_KEY);
-  if (!backendUrl || !apiKey) {
+  if (!backendUrl || (!isPublicHealth && !apiKey)) {
     return res
       .status(503)
       .json({ detail: "The agent service is not configured." });
-  }
-
-  const query = req.query || {};
-  const p = Array.isArray(query.p) ? query.p.join("/") : query.p || "";
-  if (p !== "health" && !p.startsWith("v1/")) {
-    return res.status(404).json({ detail: "Not found" });
   }
 
   const params = new URLSearchParams();
@@ -70,9 +71,10 @@ module.exports = async (req, res) => {
   const search = params.toString() ? `?${params}` : "";
   const target = `${backendUrl}/${p}${search}`;
 
-  const headers = {
-    "X-API-Key": apiKey,
-  };
+  const headers = {};
+  if (!isPublicHealth) {
+    headers["X-API-Key"] = apiKey;
+  }
   if (req.headers["content-type"])
     headers["content-type"] = req.headers["content-type"];
   if (req.headers.accept) headers.accept = req.headers.accept;

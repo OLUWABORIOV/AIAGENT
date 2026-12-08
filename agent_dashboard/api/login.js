@@ -1,4 +1,4 @@
-const { createSessionToken, sessionCookie } = require("../lib/auth");
+const { createSessionToken, safeEqual, sessionCookie } = require("../lib/auth");
 
 function readBody(body) {
   if (!body) return {};
@@ -23,7 +23,7 @@ module.exports = async (req, res) => {
   }
 
   const { password } = readBody(req.body);
-  if (typeof password !== "string" || password !== process.env.APP_PASSWORD) {
+  if (typeof password !== "string" || !safeEqual(password, process.env.APP_PASSWORD)) {
     // Small delay to make repeated guessing less pleasant.
     await new Promise((resolve) => setTimeout(resolve, 400));
     return res.status(401).json({ detail: "Incorrect password." });

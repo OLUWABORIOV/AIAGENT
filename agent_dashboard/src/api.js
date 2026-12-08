@@ -50,7 +50,12 @@ export async function logout() {
 
 export async function getHealth() {
   const res = await fetch(`${BASE}/health`, { ...requestOptions, headers });
-  if (!res.ok) throw new Error("Health check failed");
+  if (!res.ok) {
+    throw new ApiError(
+      res.status === 401 ? "Please sign in to use this workspace." : "Health check failed",
+      res.status,
+    );
+  }
 
   const body = await res.text();
   try {
@@ -60,16 +65,21 @@ export async function getHealth() {
   }
 }
 
-export async function submitJob({ question, user_id, documents = [] }) {
+export async function submitJob({ question = "", user_id, documents = [], audio = null }) {
+  const payload = { question, user_id, documents };
+  if (audio) {
+    payload.audio = audio;
+  }
+
   const res = await fetch(`${BASE}/v1/agent/run`, {
     ...requestOptions,
     method: "POST",
     headers,
-    body: JSON.stringify({ question, user_id, documents }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || "Failed to submit job");
+    throw new ApiError(err.detail || "Failed to submit job", res.status);
   }
   return res.json();
 }

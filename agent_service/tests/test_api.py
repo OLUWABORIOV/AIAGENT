@@ -46,6 +46,31 @@ class TestHealth:
         assert data["redis"] == "ok"
         assert data["status"] == "ok"
 
+    async def test_health_reports_degraded_when_redis_fails(self, client: AsyncClient, monkeypatch):
+        from app.main import app
+        async def failing_ping():
+            raise ConnectionError("Redis down")
+        monkeypatch.setattr(app.state.redis, "ping", failing_ping)
+
+        response = await client.get("/health")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "degraded"
+        assert data["redis"] == "unavailable"
+
+
+# ── Middleware ────────────────────────────────────────────────────────────────
+
+class TestMiddleware:
+    async def test_response_includes_request_id(self, client: AsyncClient):
+        response = await client.get("/health")
+        assert "X-Request-ID" in response.headers
+        assert len(response.headers["X-Request-ID"]) > 0
+
+    async def test_echoes_caller_request_id(self, client: AsyncClient):
+        response = await client.get("/health", headers={"X-Request-ID": "trace-abc-123"})
+        assert response.headers["X-Request-ID"] == "trace-abc-123"
+
 
 # ── Submit job ────────────────────────────────────────────────────────────────
 
@@ -132,6 +157,17 @@ class TestSubmitJob:
             "documents": ["Doc 1 content", "Doc 2 content"],
         })
         assert response.status_code == 202
+
+    async def test_accepts_audio_only_request(self, client: AsyncClient):
+        from app.main import app
+        response = await client.post("/v1/agent/run", json={
+            "question": "",
+            "user_id": "user_001",
+            "audio": {"data": "YWJj", "mime_type": "audio/webm"},
+        })
+        assert response.status_code == 202
+        call_kwargs = app.state.arq.enqueue_job.call_args.kwargs
+        assert call_kwargs["audio"] == {"data": "YWJj", "mime_type": "audio/webm"}
 
     async def test_increments_user_job_counter(self, client: AsyncClient, fake_redis):
         await client.post("/v1/agent/run", json={

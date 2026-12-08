@@ -280,3 +280,33 @@ class TestRunAgent:
 
             with pytest.raises(RuntimeError, match="Internal server error"):
                 run_agent("Test question")
+
+    def test_runs_with_audio_only_using_default_prompt(self):
+        audio = {"data": "YWJj", "mime_type": "audio/webm"}
+        with patch("app.agent._generate") as mock_generate:
+            mock_generate.return_value = self.make_mock_response(text="Audio reply.")
+
+            result = run_agent("", audio=audio)
+
+            assert result.answer == "Audio reply."
+            assert mock_generate.call_args.kwargs["audio"] == audio
+            assert "audio" in mock_generate.call_args.args[0].lower()
+
+    def test_generate_sends_multimodal_part_when_audio_provided(self):
+        from app.agent import _generate
+        from google.genai import types
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = self.make_mock_response(text="Heard you.")
+
+        with patch("app.agent._get_client", return_value=mock_client):
+            response = _generate("Reply", audio={"data": "YWJj", "mime_type": "audio/webm"})
+
+        assert response.text == "Heard you."
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        contents = call_kwargs["contents"]
+        assert isinstance(contents, list)
+        assert contents[0] == "Reply"
+        assert isinstance(contents[1], types.Part)
+        assert contents[1].inline_data.mime_type == "audio/webm"
+        assert contents[1].inline_data.data == b"abc"

@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { ArrowRight, LoaderCircle, LockKeyhole } from "lucide-react";
 import { login } from "../api";
 
-export default function Login({ onSuccess }) {
+export default function Login({ onSuccess, apiStatus = "waking" }) {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -63,6 +63,17 @@ export default function Login({ onSuccess }) {
             )}
           </button>
         </form>
+
+        <div className={`login-status ${apiStatus}`} role="status">
+          <span className="health-dot" />
+          <span>
+            {apiStatus === "online"
+              ? "Agent service ready"
+              : apiStatus === "waking"
+                ? "Waking up agent service… (~30s)"
+                : "Agent service offline"}
+          </span>
+        </div>
 
         <small className="login-footnote">Access is limited to people with the workspace password.</small>
       </section>

@@ -62,6 +62,33 @@ class TestAgentRequest:
                 documents=["doc"] * 11,  # max is 10
             )
 
+    def test_accepts_audio_only_request_and_strips_codec_param(self):
+        req = AgentRequest(
+            question="",
+            user_id="user_001",
+            audio={"data": "YWJj", "mime_type": "audio/webm;codecs=opus"},
+        )
+        assert req.question == ""
+        assert req.audio is not None
+        assert req.audio.mime_type == "audio/webm"
+        assert req.audio.data == "YWJj"
+
+    def test_rejects_invalid_base64_audio(self):
+        with pytest.raises(ValidationError):
+            AgentRequest(
+                question="",
+                user_id="user_001",
+                audio={"data": "not-valid-base64!!!", "mime_type": "audio/webm"},
+            )
+
+    def test_rejects_disallowed_audio_mime_type(self):
+        with pytest.raises(ValidationError):
+            AgentRequest(
+                question="",
+                user_id="user_001",
+                audio={"data": "YWJj", "mime_type": "text/plain"},
+            )
+
 
 class TestJobStatus:
     def test_string_values(self):

@@ -5,11 +5,32 @@ from typing import Annotated
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from pydantic import Field, field_validator
 
+def _parse_str_list(value) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return []
+        try:
+            parsed = json.loads(value)
+            return list(parsed) if isinstance(parsed, list) else [str(parsed)]
+        except ValueError:
+            return [item.strip() for item in value.split(",") if item.strip()]
+    return list(value)
+
+
 class Settings(BaseSettings):
     # API
     api_title: str = "LLM Agent Service"
     api_version: str = "0.1.0"
     debug: bool = False
+    cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["*"])
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value):
+        return _parse_str_list(value) or ["*"]
 
     # Auth
     api_key_header: str = "X-API-Key"
@@ -21,17 +42,7 @@ class Settings(BaseSettings):
     @field_validator("api_keys", mode="before")
     @classmethod
     def parse_api_keys(cls, value):
-        if value is None:
-            return []
-        if isinstance(value, str):
-            value = value.strip()
-            if not value:
-                return []
-            try:
-                return json.loads(value)
-            except ValueError:
-                return [item.strip() for item in value.split(",") if item.strip()]
-        return value
+        return _parse_str_list(value)
 
     # Gemini. Keep the key optional so imports and tests work without a .env;
     # real calls still fail fast when the key is missing.

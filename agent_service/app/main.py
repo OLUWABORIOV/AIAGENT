@@ -14,6 +14,7 @@ from arq import create_pool
 from arq.connections import RedisSettings
 
 from app.config import settings
+from app.middleware import AccessLogMiddleware, RequestIDMiddleware, global_exception_handler
 from app.schemas import AgentRequest, JobResponse, JobResult, JobStatus
 
 logger = logging.getLogger(__name__)
@@ -82,12 +83,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(AccessLogMiddleware)
+app.add_middleware(RequestIDMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],   # tighten in production
+    allow_origins=settings.cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_exception_handler(Exception, global_exception_handler)
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 api_key_header = APIKeyHeader(name=settings.api_key_header, auto_error=False)
@@ -150,16 +154,19 @@ async def submit_job(
 
     # Enqueue the job. If enqueueing fails, roll back the slot and record so a
     # transient Redis/arq error doesn't permanently consume the user's quota.
+    audio_payload = body.audio.model_dump() if body.audio else None
     try:
-        await arq.enqueue_job(
-            "run_agent_job",
-            job_id=job_id,
-            question=body.question,
-            user_id=body.user_id,
-            documents=body.documents,
-            _job_id=job_id,
-            _job_try=1,
-        )
+        enqueue_kwargs = {
+            "job_id": job_id,
+            "question": body.question,
+            "user_id": body.user_id,
+            "documents": body.documents,
+            "_job_id": job_id,
+            "_job_try": 1,
+        }
+        if audio_payload is not None:
+            enqueue_kwargs["audio"] = audio_payload
+        await arq.enqueue_job("run_agent_job", **enqueue_kwargs)
     except Exception:
         await redis.delete(f"job:{job_id}")
         await redis.decr(f"user_jobs:{body.user_id}")

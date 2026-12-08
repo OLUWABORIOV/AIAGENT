@@ -77,7 +77,11 @@ export default function Dashboard({
         <div className="hero-copy">
           <div className="hero-kicker">
             <span className={`health-dot ${apiStatus}`} />
-            {apiStatus === "online" ? "YOUR AGENT IS READY" : "AGENT CONNECTION"}
+            {apiStatus === "online"
+              ? "YOUR AGENT IS READY"
+              : apiStatus === "waking"
+                ? "WAKING UP AGENT"
+                : "AGENT CONNECTION"}
           </div>
           <h2>A little focus.<br />A lot more done.</h2>
           <p>
@@ -90,13 +94,19 @@ export default function Dashboard({
         </div>
         <img
           className="agent-art"
-          src="/agent-mark.png"
-          alt="Moonlit tree and crimson field emblem"
+          src="/hero-art.png"
+          alt="Moonlit tree and terracotta hill editorial artwork"
         />
         <div className="hero-note">
           <span className="hero-note-label">SERVICE STATUS</span>
-          <strong>{apiStatus === "online" ? "All systems ready" : "Waiting for connection"}</strong>
-          <span>Health check · every 10 seconds</span>
+          <strong>
+            {apiStatus === "online"
+              ? "All systems ready"
+              : apiStatus === "waking"
+                ? "Starting up… (~30s)"
+                : "Waiting for connection"}
+          </strong>
+          <span>Health check · {apiStatus === "waking" ? "every 4 seconds" : "every 10 seconds"}</span>
         </div>
       </section>
 
@@ -152,13 +162,18 @@ export default function Dashboard({
               <h2>Agent service</h2>
             </div>
             <span className={`service-badge ${apiStatus}`}>
-              <span className="health-dot" />{apiStatus === "online" ? "Online" : "Offline"}
+              <span className="health-dot" />
+              {apiStatus === "online"
+                ? "Online"
+                : apiStatus === "waking"
+                  ? "Waking up…"
+                  : "Offline"}
             </span>
           </div>
           <div className="service-details">
             <div><span>Model</span><strong>Gemini · backend config</strong></div>
             <div><span>Queue</span><strong>Redis + arq</strong></div>
-            <div><span>Workers</span><strong>2 processes</strong></div>
+            <div><span>Workers</span><strong>Async arq worker</strong></div>
           </div>
           <div className="route-directory">
             <div className="route-directory-heading">

@@ -21,6 +21,7 @@ async def run_agent_job(
     question: str,
     user_id: str,
     documents: list[str],
+    audio: dict | None = None,
 ):
     # Runs inside the arq worker process.
     # Updates job status in Redis throughout.
@@ -40,7 +41,10 @@ async def run_agent_job(
         logger.info("job_start", extra={"job_id": job_id, "user_id": user_id})
         await set_status(JobStatus.RUNNING, started_at=datetime.now(timezone.utc).isoformat())
 
-        output = await asyncio.to_thread(run_agent, question=question, documents=documents)
+        run_agent_kwargs = {"question": question, "documents": documents}
+        if audio is not None:
+            run_agent_kwargs["audio"] = audio
+        output = await asyncio.to_thread(run_agent, **run_agent_kwargs)
 
         total_tokens = output.input_tokens + output.output_tokens
         if total_tokens > settings.max_tokens_per_job:

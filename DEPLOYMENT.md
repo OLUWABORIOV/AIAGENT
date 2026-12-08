@@ -111,7 +111,7 @@ Uvicorn running on http://0.0.0.0:10000
 Open:
 
 ```
-https://agent-service-backend.onrender.com/health
+https://agent-service-frankfurt.onrender.com/health
 ```
 
 Expected:
@@ -143,7 +143,7 @@ the dashboard or the CLI.
 
 | Variable | Value |
 | --- | --- |
-| `BACKEND_URL` | `https://agent-service-backend.onrender.com` (no trailing slash) |
+| `BACKEND_URL` | `https://agent-service-frankfurt.onrender.com` (no trailing slash) |
 | `BACKEND_API_KEY` | Same value as Render `API_KEYS` |
 | `APP_PASSWORD` | The password you want your boss to enter |
 | `SESSION_SECRET` | The long random session secret you generated |

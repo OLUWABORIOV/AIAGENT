@@ -74,5 +74,6 @@ module.exports = {
   clearSessionCookie,
   createSessionToken,
   isAuthenticated,
+  safeEqual,
   sessionCookie,
 };

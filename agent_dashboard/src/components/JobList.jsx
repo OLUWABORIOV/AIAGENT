@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Clock3, Search, Wallet } from "lucide-react";
 import StatusPill from "./StatusPill";
+import SpeakButton from "./SpeakButton";
 
 const filters = [
   { id: "all", label: "All tasks" },
@@ -53,7 +54,10 @@ function TaskDetails({ job }) {
       )}
       {job.answer && (
         <div className="task-answer">
-          <span className="task-detail-label">AGENT RESPONSE</span>
+          <div className="task-answer-header">
+            <span className="task-detail-label">AGENT RESPONSE</span>
+            <SpeakButton text={job.answer} />
+          </div>
           <p>{job.answer}</p>
         </div>
       )}

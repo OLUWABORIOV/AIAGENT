@@ -38,7 +38,16 @@ export default function Sidebar({ active, setActive, apiStatus, onLogout }) {
       </div>
       <div className={`sidebar-status ${apiStatus}`}>
         <span className="health-dot" />
-        <span><strong>{apiStatus === "online" ? "Agent connected" : "Agent offline"}</strong><small>Service health</small></span>
+        <span>
+          <strong>
+            {apiStatus === "online"
+              ? "Agent connected"
+              : apiStatus === "waking"
+                ? "Waking up agent…"
+                : "Agent offline"}
+          </strong>
+          <small>Service health</small>
+        </span>
         <span className="status-ping" />
       </div>
       {onLogout && (

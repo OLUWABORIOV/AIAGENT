@@ -23,11 +23,13 @@ function restoreJobs() {
 }
 
 // Polls a job every 3 seconds until it reaches a terminal status.
-export function useJobPoller() {
+export function useJobPoller({ onUnauthorized } = {}) {
   const [jobs, setJobs] = useState(restoreJobs)
   const [polling, setPolling] = useState({})
   const intervals = useRef({})
   const persistenceWarningShown = useRef(false)
+  const onUnauthorizedRef = useRef(onUnauthorized)
+  onUnauthorizedRef.current = onUnauthorized
 
   const addJob = useCallback((job) => {
     setJobs(prev => [{ ...job, _submittedAt: Date.now() }, ...prev])
@@ -62,6 +64,11 @@ export function useJobPoller() {
           stopPolling(job_id)
         }
       } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          stopPolling(job_id)
+          onUnauthorizedRef.current?.()
+          return
+        }
         if (error instanceof ApiError && error.status === 404) {
           setJobs(prev => prev.map(j => j.job_id === job_id
             ? { ...j, status: 'unavailable', _pollError: null }

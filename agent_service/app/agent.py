@@ -1,5 +1,6 @@
 # app/agent.py
 import ast
+import base64
 import logging
 import threading
 import time
@@ -38,6 +39,7 @@ def _get_client() -> genai.Client:
     return client
 
 _RETRYABLE_MARKERS = ("503", "429", "unavailable", "resource_exhausted", "timeout", "deadline")
+DEFAULT_AUDIO_PROMPT = "Listen to the user's audio message and respond clearly and directly."
 
 
 def _is_retryable(exc: Exception) -> bool:
@@ -45,15 +47,23 @@ def _is_retryable(exc: Exception) -> bool:
     return any(marker in message for marker in _RETRYABLE_MARKERS)
 
 
-def _generate(prompt_text: str, max_attempts: int | None = None):
+def _generate(prompt_text: str, max_attempts: int | None = None, audio: dict | None = None):
     """Call Gemini, retrying transient rate-limit/overload errors with backoff."""
     max_attempts = max_attempts or settings.gemini_max_attempts
+    contents: str | list = prompt_text
+    if audio:
+        audio_bytes = base64.b64decode(audio["data"])
+        contents = [
+            prompt_text,
+            types.Part.from_bytes(data=audio_bytes, mime_type=audio["mime_type"]),
+        ]
+
     last_exc = None
     for attempt in range(1, max_attempts + 1):
         try:
             return _get_client().models.generate_content(
                 model=settings.gemini_model,
-                contents=prompt_text,
+                contents=contents,
                 config=types.GenerateContentConfig(max_output_tokens=1024),
             )
         except Exception as exc:
@@ -76,6 +86,7 @@ class AgentState(TypedDict, total=False):
     messages:     Annotated[list, operator.add]
     question:     str
     documents:    list[str]
+    audio:        Optional[dict]
     step_count:   int
     input_tokens: int
     output_tokens: int
@@ -201,9 +212,10 @@ def execute_tool(name: str, inputs: dict, state: AgentState) -> str:
     return f"Unknown tool: {name}"
 def llm_node(state: AgentState) -> dict:
     prompt_text = _flatten_messages(state["messages"])
+    audio = state.get("audio")
     # Let provider errors propagate so the worker can mark the job failed
     # instead of storing an "Error: ..." string as a successful answer.
-    response = _generate(prompt_text)
+    response = _generate(prompt_text, audio=audio) if audio else _generate(prompt_text)
 
     text = _extract_response_text(response)
     input_tokens, output_tokens = _extract_token_counts(response)
@@ -236,16 +248,22 @@ class AgentOutput:
     duration_secs: float
     steps_taken: int
 
-def run_agent(question: str, documents: list[str] | None = None) -> AgentOutput:
+def run_agent(
+    question: str = "",
+    documents: list[str] | None = None,
+    audio: dict | None = None,
+) -> AgentOutput:
     documents = documents or []
+    effective_question = question.strip() if question else (DEFAULT_AUDIO_PROMPT if audio else "")
     context = "\n\n".join(documents)
-    user_content = f"Context:\n{context}\n\nQuestion: {question}" if context else question
+    user_content = f"Context:\n{context}\n\nQuestion: {effective_question}" if context else effective_question
 
     start = time.perf_counter()
     final_state = graph.invoke({
         "messages":     [{"role": "user", "content": user_content}],
-        "question":     question,
+        "question":     effective_question,
         "documents":    documents,
+        "audio":        audio,
         "step_count":   0,
         "input_tokens": 0,
         "output_tokens": 0,
