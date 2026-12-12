@@ -13,9 +13,17 @@ import redis.asyncio as aioredis
 from arq import create_pool
 from arq.connections import RedisSettings
 
+from app.agent import transcribe_audio
 from app.config import settings
 from app.middleware import AccessLogMiddleware, RequestIDMiddleware, global_exception_handler
-from app.schemas import AgentRequest, JobResponse, JobResult, JobStatus
+from app.schemas import (
+    AgentRequest,
+    JobResponse,
+    JobResult,
+    JobStatus,
+    TranscribeRequest,
+    TranscribeResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -211,3 +219,13 @@ async def list_user_jobs(user_id: str, request: Request, _key: str = Depends(req
     redis = request.app.state.redis
     count = await redis.get(f"user_jobs:{user_id}")
     return {"user_id": user_id, "active_jobs": int(count or 0)}
+
+
+@app.post("/v1/agent/transcribe", response_model=TranscribeResponse)
+async def transcribe_voice(
+    body: TranscribeRequest,
+    _key: str = Depends(require_api_key),
+):
+    """Transcribe spoken audio into text for the voice-to-instruction composer."""
+    text = await asyncio.to_thread(transcribe_audio, body.audio.model_dump())
+    return TranscribeResponse(text=text)

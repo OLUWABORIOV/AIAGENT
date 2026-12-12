@@ -7,19 +7,24 @@ import {
   Mic,
   Send,
   Square,
-  X,
+  Volume2,
 } from "lucide-react";
-import { ApiError, submitJob } from "../api";
+import { ApiError, submitJob, transcribeAudio } from "../api";
 import SpeakButton from "./SpeakButton";
 import StatusPill from "./StatusPill";
 
-const MAX_AUDIO_SECS = 120;
+const MAX_AUDIO_SECS = 90;
 
 const suggestions = [
   "Summarize the key ideas in a topic",
   "Explain a tricky technical concept",
   "Help me plan my next project",
 ];
+
+function getSpeechRecognitionCtor() {
+  if (typeof window === "undefined") return null;
+  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
 
 function pickAudioMimeType() {
   if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
@@ -40,6 +45,14 @@ function formatDuration(seconds) {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
+function joinInstruction(prefix, spoken) {
+  const base = prefix.trimEnd();
+  const addition = spoken.trim();
+  if (!base) return addition.slice(0, 4000);
+  if (!addition) return base.slice(0, 4000);
+  return `${base} ${addition}`.slice(0, 4000);
+}
+
 function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -47,12 +60,12 @@ function blobToBase64(blob) {
       const result = typeof reader.result === "string" ? reader.result : "";
       const commaIndex = result.indexOf(",");
       if (commaIndex === -1) {
-        reject(new Error("Could not read recorded audio."));
+        reject(new Error("Could not read voice input."));
         return;
       }
       resolve(result.slice(commaIndex + 1));
     };
-    reader.onerror = () => reject(new Error("Could not read recorded audio."));
+    reader.onerror = () => reject(new Error("Could not read voice input."));
     reader.readAsDataURL(blob);
   });
 }
@@ -70,17 +83,35 @@ export default function JobSubmit({
   const [error, setError] = useState(null);
   const [submittedJob, setSubmittedJob] = useState(null);
 
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordingSecs, setRecordingSecs] = useState(0);
-  const [audioClip, setAudioClip] = useState(null);
+  const [listeningMode, setListeningMode] = useState(null); // null | "speech" | "fallback"
+  const [listeningSecs, setListeningSecs] = useState(0);
+  const [transcribing, setTranscribing] = useState(false);
+  const [voiceAutoSend, setVoiceAutoSend] = useState(false);
+  const [autoSpeakReply, setAutoSpeakReply] = useState(false);
+
+  const recognitionRef = useRef(null);
+  const speechApiBlockedRef = useRef(false);
+  const switchedToFallbackRef = useRef(false);
+  const prefixRef = useRef("");
+  const latestSpokenRef = useRef("");
 
   const recorderRef = useRef(null);
   const streamRef = useRef(null);
   const timerRef = useRef(null);
   const chunksRef = useRef([]);
-  const recordingSecsRef = useRef(0);
-  const clipUrlRef = useRef(null);
+  const listeningSecsRef = useRef(0);
   const mountedRef = useRef(true);
+
+  const voiceAutoSendRef = useRef(voiceAutoSend);
+  voiceAutoSendRef.current = voiceAutoSend;
+
+  const userIdRef = useRef(userId);
+  userIdRef.current = userId;
+
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
+
+  const isListening = listeningMode !== null;
 
   const stopTimer = () => {
     if (timerRef.current) {
@@ -96,58 +127,88 @@ export default function JobSubmit({
     }
   };
 
-  const clearAudioClip = () => {
-    if (clipUrlRef.current) {
-      URL.revokeObjectURL(clipUrlRef.current);
-      clipUrlRef.current = null;
-    }
-    setAudioClip(null);
-  };
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       stopTimer();
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // Ignore SpeechRecognition cleanup error on unmount.
+        }
+        recognitionRef.current = null;
+      }
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
         try {
           recorderRef.current.stop();
         } catch {
-          // Ignore recorder shutdown error on unmount.
+          // Ignore MediaRecorder cleanup error on unmount.
         }
       }
       stopMediaTracks();
-      if (clipUrlRef.current) {
-        URL.revokeObjectURL(clipUrlRef.current);
-        clipUrlRef.current = null;
-      }
     };
   }, []);
 
-  const stopRecording = () => {
+  const submitTask = async (overrideText, { autoSpeak = false } = {}) => {
+    const cleanedQuestion = (typeof overrideText === "string" ? overrideText : question).trim();
+    const cleanedUserId = userIdRef.current.trim();
+    if (!cleanedQuestion || !cleanedUserId || loadingRef.current) {
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    setSubmittedJob(null);
+    setAutoSpeakReply(autoSpeak);
+
+    try {
+      const job = await submitJob({
+        question: cleanedQuestion,
+        user_id: cleanedUserId,
+      });
+      const completeJob = { ...job, question: cleanedQuestion, user_id: cleanedUserId };
+      onJobSubmit(completeJob);
+      setSubmittedJob(completeJob);
+      setQuestion("");
+    } catch (submitError) {
+      if (submitError instanceof ApiError && submitError.status === 401) {
+        onUnauthorized?.();
+      }
+      setError(
+        submitError instanceof Error
+          ? submitError.message
+          : "Could not submit the task. Please try again.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const submitTaskRef = useRef(submitTask);
+  submitTaskRef.current = submitTask;
+
+  const stopFallbackCapture = () => {
     stopTimer();
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
       recorderRef.current.stop();
     } else {
       stopMediaTracks();
-      setIsRecording(false);
+      setListeningMode(null);
     }
   };
 
-  const startRecording = async () => {
-    if (isRecording || loading) return;
-
+  const startFallbackCapture = async () => {
     if (
       typeof navigator === "undefined" ||
       !navigator.mediaDevices?.getUserMedia ||
       typeof MediaRecorder === "undefined"
     ) {
-      setError("Audio recording is not supported in this browser.");
+      setListeningMode(null);
+      setError("Voice input is not supported in this browser.");
       return;
     }
-
-    setError(null);
-    clearAudioClip();
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -158,8 +219,9 @@ export default function JobSubmit({
 
       streamRef.current = stream;
       chunksRef.current = [];
-      recordingSecsRef.current = 0;
-      setRecordingSecs(0);
+      listeningSecsRef.current = 0;
+      setListeningSecs(0);
+      setListeningMode("fallback");
 
       const preferredMime = pickAudioMimeType();
       const recorder = preferredMime
@@ -176,8 +238,8 @@ export default function JobSubmit({
         stopTimer();
         stopMediaTracks();
         if (mountedRef.current) {
-          setIsRecording(false);
-          setError("Could not capture audio from your microphone.");
+          setListeningMode(null);
+          setError("Could not capture voice from your microphone.");
         }
       };
 
@@ -185,7 +247,6 @@ export default function JobSubmit({
         stopTimer();
         stopMediaTracks();
 
-        const durationSecs = Math.max(1, recordingSecsRef.current);
         const rawMime = recorder.mimeType || preferredMime || "audio/webm";
         const mimeType = rawMime.split(";")[0].trim().toLowerCase() || "audio/webm";
         const blob = new Blob(chunksRef.current, { type: mimeType });
@@ -193,96 +254,164 @@ export default function JobSubmit({
         recorderRef.current = null;
 
         if (!mountedRef.current) return;
-        setIsRecording(false);
+        setListeningMode(null);
 
         if (blob.size === 0) {
-          setError("No audio was recorded. Try speaking a bit longer.");
+          setError("No speech was captured. Try speaking a bit longer.");
           return;
         }
 
+        setTranscribing(true);
         try {
           const data = await blobToBase64(blob);
+          const result = await transcribeAudio({ data, mime_type: mimeType });
           if (!mountedRef.current) return;
-          const url = URL.createObjectURL(blob);
-          clipUrlRef.current = url;
-          setAudioClip({ data, mime_type: mimeType, url, durationSecs });
-        } catch (readError) {
+
+          const transcript = (result?.text || "").trim();
+          if (!transcript) {
+            setError("Couldn’t hear any words. Please try speaking again.");
+            return;
+          }
+
+          const combined = joinInstruction(prefixRef.current, transcript);
+          setQuestion(combined);
+          if (voiceAutoSendRef.current && combined.trim()) {
+            await submitTaskRef.current(combined, { autoSpeak: true });
+          }
+        } catch (transcribeError) {
+          if (!mountedRef.current) return;
+          if (transcribeError instanceof ApiError && transcribeError.status === 401) {
+            onUnauthorized?.();
+          }
+          setError(
+            transcribeError instanceof Error
+              ? transcribeError.message
+              : "Could not transcribe voice input.",
+          );
+        } finally {
           if (mountedRef.current) {
-            setError(readError instanceof Error ? readError.message : "Could not process audio.");
+            setTranscribing(false);
           }
         }
       };
 
       recorderRef.current = recorder;
       recorder.start();
-      setIsRecording(true);
 
       timerRef.current = setInterval(() => {
-        recordingSecsRef.current += 1;
-        setRecordingSecs(recordingSecsRef.current);
-        if (recordingSecsRef.current >= MAX_AUDIO_SECS) {
-          stopRecording();
+        listeningSecsRef.current += 1;
+        setListeningSecs(listeningSecsRef.current);
+        if (listeningSecsRef.current >= MAX_AUDIO_SECS) {
+          stopFallbackCapture();
         }
       }, 1000);
     } catch (micError) {
       stopTimer();
       stopMediaTracks();
-      setIsRecording(false);
+      setListeningMode(null);
       const message =
         micError && typeof micError === "object" && "name" in micError && micError.name === "NotAllowedError"
-          ? "Microphone permission was denied. Allow mic access in your browser to record audio."
+          ? "Microphone permission was denied. Allow mic access in your browser to use voice."
           : "Could not access your microphone.";
       setError(message);
     }
   };
 
-  const canSend =
-    !loading &&
-    !isRecording &&
-    Boolean(userId.trim()) &&
-    (Boolean(question.trim()) || Boolean(audioClip));
+  const startVoiceDictation = () => {
+    if (isListening || transcribing || loading) return;
 
-  const submitTask = async () => {
-    const cleanedQuestion = question.trim();
-    const cleanedUserId = userId.trim();
-    if ((!cleanedQuestion && !audioClip) || !cleanedUserId || loading || isRecording) {
+    setError(null);
+    prefixRef.current = question;
+    latestSpokenRef.current = question;
+    switchedToFallbackRef.current = false;
+
+    const SpeechRecognition = getSpeechRecognitionCtor();
+    if (!SpeechRecognition || speechApiBlockedRef.current) {
+      startFallbackCapture();
       return;
     }
 
-    setLoading(true);
-    setError(null);
-    setSubmittedJob(null);
-
-    const attachedAudio = audioClip
-      ? { data: audioClip.data, mime_type: audioClip.mime_type }
-      : null;
-    const displayTitle =
-      cleanedQuestion || `Voice message (${formatDuration(audioClip.durationSecs)})`;
-
     try {
-      const job = await submitJob({
-        question: cleanedQuestion,
-        user_id: cleanedUserId,
-        audio: attachedAudio,
-      });
-      const completeJob = { ...job, question: displayTitle, user_id: cleanedUserId };
-      onJobSubmit(completeJob);
-      setSubmittedJob(completeJob);
-      setQuestion("");
-      clearAudioClip();
-    } catch (submitError) {
-      if (submitError instanceof ApiError && submitError.status === 401) {
-        onUnauthorized?.();
-      }
-      setError(
-        submitError instanceof Error
-          ? submitError.message
-          : "Could not submit the task. Please try again.",
-      );
-    } finally {
-      setLoading(false);
+      const recognition = new SpeechRecognition();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang =
+        (typeof navigator !== "undefined" && navigator.language) || "en-US";
+
+      recognition.onresult = (event) => {
+        let finalText = "";
+        let interimText = "";
+        for (let i = 0; i < event.results.length; i += 1) {
+          const piece = event.results[i][0]?.transcript || "";
+          if (event.results[i].isFinal) {
+            finalText += `${piece} `;
+          } else {
+            interimText += piece;
+          }
+        }
+        const combined = joinInstruction(prefixRef.current, `${finalText}${interimText}`);
+        latestSpokenRef.current = combined;
+        setQuestion(combined);
+      };
+
+      recognition.onerror = (event) => {
+        const code = event?.error;
+        if (code === "network" || code === "service-not-allowed") {
+          // Brave blocks browser speech servers; fall back seamlessly to mic + Gemini transcription.
+          speechApiBlockedRef.current = true;
+          switchedToFallbackRef.current = true;
+          try {
+            recognition.abort();
+          } catch {
+            // Ignore abort error during fallback switch.
+          }
+          recognitionRef.current = null;
+          startFallbackCapture();
+          return;
+        }
+
+        if (code === "not-allowed") {
+          setError("Microphone permission was denied. Allow mic access in your browser to use voice.");
+        } else if (code !== "aborted" && code !== "no-speech") {
+          setError("Could not capture speech. Please try again.");
+        }
+      };
+
+      recognition.onend = () => {
+        recognitionRef.current = null;
+        if (switchedToFallbackRef.current || !mountedRef.current) {
+          return;
+        }
+        setListeningMode(null);
+        const spokenText = latestSpokenRef.current.trim();
+        if (voiceAutoSendRef.current && spokenText) {
+          submitTaskRef.current(spokenText, { autoSpeak: true });
+        }
+      };
+
+      recognitionRef.current = recognition;
+      setListeningMode("speech");
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      startFallbackCapture();
     }
   };
+
+  const stopVoiceDictation = () => {
+    if (listeningMode === "speech" && recognitionRef.current) {
+      recognitionRef.current.stop();
+    } else if (listeningMode === "fallback") {
+      stopFallbackCapture();
+    }
+  };
+
+  const canSend =
+    !loading &&
+    !isListening &&
+    !transcribing &&
+    Boolean(userId.trim()) &&
+    Boolean(question.trim());
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -290,7 +419,7 @@ export default function JobSubmit({
   };
 
   const handleTextareaKeyDown = (event) => {
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent?.isComposing) {
       event.preventDefault();
       if (canSend) {
         submitTask();
@@ -300,6 +429,7 @@ export default function JobSubmit({
 
   const startAnother = () => {
     setSubmittedJob(null);
+    setAutoSpeakReply(false);
     setError(null);
   };
 
@@ -313,7 +443,7 @@ export default function JobSubmit({
         <div>
           <span className="eyebrow">A FRESH START</span>
           <h1>What can I help with?</h1>
-          <p>Type a message or record audio. Your agent will take it from there.</p>
+          <p>Speak or type your instruction. Your agent will take it from there.</p>
         </div>
         <span className={`screen-heading-note ${apiStatus}`}>
           <span className={`health-dot ${apiStatus}`} />
@@ -355,7 +485,7 @@ export default function JobSubmit({
 
               {(liveJob.status === "failed" || liveJob.status === "unavailable") && (
                 <div className="task-error-note submit-error-note">
-                  <strong>Couldn’t complete this message.</strong>
+                  <strong>Couldn’t complete this instruction.</strong>
                   <span>{liveJob.error || "The agent service could not finish this task."}</span>
                 </div>
               )}
@@ -364,7 +494,7 @@ export default function JobSubmit({
                 <div className="task-answer submit-live-answer">
                   <div className="task-answer-header">
                     <span className="task-detail-label">AGENT RESPONSE</span>
-                    <SpeakButton text={liveJob.answer} />
+                    <SpeakButton text={liveJob.answer} autoSpeak={autoSpeakReply} />
                   </div>
                   <p>{liveJob.answer}</p>
                 </div>
@@ -372,7 +502,7 @@ export default function JobSubmit({
 
               <div className="success-actions">
                 <button className="button button-primary" onClick={startAnother}>
-                  New message
+                  New instruction
                 </button>
                 <button className="button button-secondary" onClick={onViewHistory}>
                   View in history <ArrowRight size={15} />
@@ -384,12 +514,12 @@ export default function JobSubmit({
               <div className="form-section-heading">
                 <span className="form-step">01</span>
                 <div>
-                  <strong>Message your agent</strong>
-                  <small>Write a prompt, record a voice message, or combine both.</small>
+                  <strong>Give your agent an instruction</strong>
+                  <small>Type below or click Speak to dictate your instruction directly.</small>
                 </div>
               </div>
 
-              <label className="field-label" htmlFor="task-question">Your message</label>
+              <label className="field-label" htmlFor="task-question">Your instruction</label>
               <div className="chat-composer">
                 <textarea
                   id="task-question"
@@ -397,55 +527,53 @@ export default function JobSubmit({
                   value={question}
                   onChange={(event) => setQuestion(event.target.value)}
                   onKeyDown={handleTextareaKeyDown}
-                  placeholder="Ask a question, paste context, or tap Record audio to speak…"
+                  placeholder="Speak or type your instruction… (Enter to send, Shift+Enter for a new line)"
                   maxLength={4000}
+                  required
                 />
-
-                {audioClip && (
-                  <div className="audio-clip-bar">
-                    <audio
-                      className="audio-clip-player"
-                      controls
-                      src={audioClip.url}
-                      preload="metadata"
-                    />
-                    <span className="audio-clip-meta">
-                      Voice · {formatDuration(audioClip.durationSecs)}
-                    </span>
-                    <button
-                      type="button"
-                      className="audio-clip-remove"
-                      onClick={clearAudioClip}
-                      aria-label="Remove voice recording"
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                )}
 
                 <div className="chat-composer-bar">
                   <div className="composer-actions-left">
                     <button
                       type="button"
-                      className={`voice-button${isRecording ? " recording" : ""}`}
-                      onClick={isRecording ? stopRecording : startRecording}
-                      disabled={loading}
-                      aria-pressed={isRecording}
+                      className={`voice-button${isListening ? " recording" : ""}${transcribing ? " transcribing" : ""}`}
+                      onClick={isListening ? stopVoiceDictation : startVoiceDictation}
+                      disabled={loading || transcribing}
+                      aria-pressed={isListening}
                     >
-                      {isRecording ? (
+                      {transcribing ? (
+                        <>
+                          <LoaderCircle className="button-spinner" size={14} />
+                          <span>Transcribing…</span>
+                        </>
+                      ) : isListening ? (
                         <>
                           <span className="voice-rec-dot" aria-hidden="true" />
                           <Square size={12} />
-                          <span>Stop · {formatDuration(recordingSecs)}</span>
+                          <span>
+                            {listeningMode === "fallback"
+                              ? `Done · ${formatDuration(listeningSecs)}`
+                              : "Listening… Tap to stop"}
+                          </span>
                         </>
                       ) : (
                         <>
                           <Mic size={14} />
-                          <span>{audioClip ? "Re-record" : "Record audio"}</span>
+                          <span>Speak</span>
                         </>
                       )}
                     </button>
-                    <span className="composer-shortcut">Ctrl+Enter to send</span>
+
+                    <button
+                      type="button"
+                      className={`voice-mode-toggle${voiceAutoSend ? " active" : ""}`}
+                      onClick={() => setVoiceAutoSend((prev) => !prev)}
+                      aria-pressed={voiceAutoSend}
+                      title="Automatically send when you finish speaking and read the answer aloud"
+                    >
+                      <Volume2 size={13} />
+                      <span>Auto-send voice</span>
+                    </button>
                   </div>
 
                   <div className="composer-actions-right">
@@ -512,7 +640,7 @@ export default function JobSubmit({
 
               {error && (
                 <div className="form-error" role="alert">
-                  <strong>Couldn’t send this message</strong>
+                  <strong>Couldn’t process this instruction</strong>
                   <span>{error}</span>
                 </div>
               )}
@@ -527,25 +655,25 @@ export default function JobSubmit({
             <div className="journey">
               <div className="journey-step">
                 <span className="journey-icon"><i className="ti ti-send" aria-hidden="true" /></span>
-                <span><strong>You send a task</strong><small>Type a question or record a voice message.</small></span>
+                <span><strong>Speak or type</strong><small>Click Speak to dictate your instruction into the box, or turn on Auto-send voice.</small></span>
               </div>
               <span className="journey-line" />
               <div className="journey-step">
                 <span className="journey-icon"><i className="ti ti-sparkles" aria-hidden="true" /></span>
-                <span><strong>Your agent gets to work</strong><small>Gemini processes your text or audio in the background.</small></span>
+                <span><strong>Your agent gets to work</strong><small>Gemini executes your instruction asynchronously in the background.</small></span>
               </div>
               <span className="journey-line" />
               <div className="journey-step">
                 <span className="journey-icon"><i className="ti ti-message-check" aria-hidden="true" /></span>
-                <span><strong>Your answer is ready</strong><small>Read it inline or click Listen to hear it aloud.</small></span>
+                <span><strong>Your answer is ready</strong><small>Read it inline or click Listen to hear the response aloud.</small></span>
               </div>
             </div>
           </section>
           <section className="privacy-note">
             <i className="ti ti-lock" aria-hidden="true" />
             <p>
-              <strong>Your request is sent to your agent service.</strong><br />
-              Only include text or audio you’re comfortable sending to that service.
+              <strong>Your instruction is sent to your agent service.</strong><br />
+              Only include information you’re comfortable sending to that service.
             </p>
           </section>
         </aside>

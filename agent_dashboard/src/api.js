@@ -102,3 +102,17 @@ export async function listUserJobs(user_id) {
   });
   return res.json();
 }
+
+export async function transcribeAudio(audio) {
+  const res = await fetch(`${BASE}/v1/agent/transcribe`, {
+    ...requestOptions,
+    method: "POST",
+    headers,
+    body: JSON.stringify({ audio }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new ApiError(err.detail || "Could not transcribe voice input.", res.status);
+  }
+  return res.json();
+}

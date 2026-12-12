@@ -310,3 +310,15 @@ class TestRunAgent:
         assert isinstance(contents[1], types.Part)
         assert contents[1].inline_data.mime_type == "audio/webm"
         assert contents[1].inline_data.data == b"abc"
+
+    def test_transcribe_audio_returns_stripped_text(self):
+        from app.agent import transcribe_audio
+
+        audio = {"data": "YWJj", "mime_type": "audio/webm"}
+        with patch("app.agent._generate") as mock_generate:
+            mock_generate.return_value = self.make_mock_response(text="  Explain FastAPI queues.  ")
+
+            result = transcribe_audio(audio)
+
+            assert result == "Explain FastAPI queues."
+            assert mock_generate.call_args.kwargs["audio"] == audio

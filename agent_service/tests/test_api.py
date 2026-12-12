@@ -324,3 +324,30 @@ class TestAuth:
                 "question": "Test", "user_id": "user_001"
             })
         assert response.status_code == 401
+
+
+# ── Transcribe ────────────────────────────────────────────────────────────────
+
+class TestTranscribe:
+    async def test_transcribes_audio_payload(self, client: AsyncClient):
+        from unittest.mock import patch
+        with patch("app.main.transcribe_audio", return_value="Summarize my Q4 notes") as mock_tr:
+            response = await client.post("/v1/agent/transcribe", json={
+                "audio": {"data": "YWJj", "mime_type": "audio/webm"},
+            })
+
+        assert response.status_code == 200
+        assert response.json() == {"text": "Summarize my Q4 notes"}
+        mock_tr.assert_called_once_with({"data": "YWJj", "mime_type": "audio/webm"})
+
+    async def test_transcribe_requires_api_key(self, client: AsyncClient, monkeypatch):
+        from app import config
+        from httpx import ASGITransport, AsyncClient as HxClient
+        from app.main import app
+
+        monkeypatch.setattr(config.settings, "api_keys", ["valid-key"])
+        async with HxClient(transport=ASGITransport(app=app), base_url="http://test") as no_auth:
+            response = await no_auth.post("/v1/agent/transcribe", json={
+                "audio": {"data": "YWJj", "mime_type": "audio/webm"},
+            })
+        assert response.status_code == 401

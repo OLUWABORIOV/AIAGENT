@@ -40,6 +40,10 @@ def _get_client() -> genai.Client:
 
 _RETRYABLE_MARKERS = ("503", "429", "unavailable", "resource_exhausted", "timeout", "deadline")
 DEFAULT_AUDIO_PROMPT = "Listen to the user's audio message and respond clearly and directly."
+TRANSCRIBE_PROMPT = (
+    "Transcribe the user's spoken audio accurately word-for-word. "
+    "Return only the plain transcript text with no quotes, labels, or extra commentary."
+)
 
 
 def _is_retryable(exc: Exception) -> bool:
@@ -237,6 +241,12 @@ def build_graph():
     return g.compile()
 
 graph = build_graph()
+
+def transcribe_audio(audio: dict) -> str:
+    """Transcribe a spoken audio payload into plain text using Gemini."""
+    response = _generate(TRANSCRIBE_PROMPT, audio=audio)
+    return _extract_response_text(response).strip()
+
 
 # ── Run ───────────────────────────────────────────────────────────────────────
 @dataclass

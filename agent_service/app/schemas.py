@@ -96,6 +96,14 @@ class AgentRequest(BaseModel):
         return self
 
 
+class TranscribeRequest(BaseModel):
+    audio: AudioInput
+
+
+class TranscribeResponse(BaseModel):
+    text: str
+
+
 class JobResponse(BaseModel):
     job_id:     str
     status:     JobStatus

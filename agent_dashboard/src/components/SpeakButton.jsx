@@ -1,13 +1,39 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Square, Volume2 } from "lucide-react";
 
-export default function SpeakButton({ text }) {
+export default function SpeakButton({ text, autoSpeak = false }) {
   const [speaking, setSpeaking] = useState(false);
   const activeRef = useRef(false);
+  const autoSpokenTextRef = useRef("");
   const supported =
     typeof window !== "undefined" &&
     "speechSynthesis" in window &&
     typeof SpeechSynthesisUtterance !== "undefined";
+
+  const startSpeaking = useCallback(() => {
+    if (!supported || !text) return;
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.onend = () => {
+      activeRef.current = false;
+      setSpeaking(false);
+    };
+    utterance.onerror = () => {
+      activeRef.current = false;
+      setSpeaking(false);
+    };
+    activeRef.current = true;
+    setSpeaking(true);
+    synth.speak(utterance);
+  }, [supported, text]);
+
+  useEffect(() => {
+    if (autoSpeak && supported && text && autoSpokenTextRef.current !== text) {
+      autoSpokenTextRef.current = text;
+      startSpeaking();
+    }
+  }, [autoSpeak, startSpeaking, supported, text]);
 
   useEffect(() => {
     return () => {
@@ -30,20 +56,7 @@ export default function SpeakButton({ text }) {
       setSpeaking(false);
       return;
     }
-
-    synth.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.onend = () => {
-      activeRef.current = false;
-      setSpeaking(false);
-    };
-    utterance.onerror = () => {
-      activeRef.current = false;
-      setSpeaking(false);
-    };
-    activeRef.current = true;
-    setSpeaking(true);
-    synth.speak(utterance);
+    startSpeaking();
   };
 
   return (
