@@ -26,6 +26,10 @@ function getSpeechRecognitionCtor() {
   return window.SpeechRecognition || window.webkitSpeechRecognition || null;
 }
 
+function isBraveBrowser() {
+  return typeof navigator !== "undefined" && Boolean(navigator.brave);
+}
+
 function pickAudioMimeType() {
   if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
     return "";
@@ -83,7 +87,7 @@ export default function JobSubmit({
   const [error, setError] = useState(null);
   const [submittedJob, setSubmittedJob] = useState(null);
 
-  const [listeningMode, setListeningMode] = useState(null); // null | "speech" | "fallback"
+  const [listeningMode, setListeningMode] = useState(null); // null | "starting" | "speech" | "fallback"
   const [listeningSecs, setListeningSecs] = useState(0);
   const [transcribing, setTranscribing] = useState(false);
   const [voiceAutoSend, setVoiceAutoSend] = useState(false);
@@ -92,6 +96,9 @@ export default function JobSubmit({
   const recognitionRef = useRef(null);
   const speechApiBlockedRef = useRef(false);
   const switchedToFallbackRef = useRef(false);
+  const userStoppedRef = useRef(false);
+  const speechStartedAtRef = useRef(0);
+  const gotSpeechResultRef = useRef(false);
   const prefixRef = useRef("");
   const latestSpokenRef = useRef("");
 
@@ -210,6 +217,8 @@ export default function JobSubmit({
       return;
     }
 
+    setListeningMode("starting");
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!mountedRef.current) {
@@ -224,9 +233,16 @@ export default function JobSubmit({
       setListeningMode("fallback");
 
       const preferredMime = pickAudioMimeType();
-      const recorder = preferredMime
-        ? new MediaRecorder(stream, { mimeType: preferredMime })
-        : new MediaRecorder(stream);
+      let recorder;
+      if (preferredMime) {
+        try {
+          recorder = new MediaRecorder(stream, { mimeType: preferredMime });
+        } catch {
+          recorder = new MediaRecorder(stream);
+        }
+      } else {
+        recorder = new MediaRecorder(stream);
+      }
 
       recorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) {
@@ -296,7 +312,7 @@ export default function JobSubmit({
       };
 
       recorderRef.current = recorder;
-      recorder.start();
+      recorder.start(250);
 
       timerRef.current = setInterval(() => {
         listeningSecsRef.current += 1;
@@ -324,9 +340,11 @@ export default function JobSubmit({
     prefixRef.current = question;
     latestSpokenRef.current = question;
     switchedToFallbackRef.current = false;
+    userStoppedRef.current = false;
+    gotSpeechResultRef.current = false;
 
     const SpeechRecognition = getSpeechRecognitionCtor();
-    if (!SpeechRecognition || speechApiBlockedRef.current) {
+    if (!SpeechRecognition || speechApiBlockedRef.current || isBraveBrowser()) {
       startFallbackCapture();
       return;
     }
@@ -339,6 +357,7 @@ export default function JobSubmit({
         (typeof navigator !== "undefined" && navigator.language) || "en-US";
 
       recognition.onresult = (event) => {
+        gotSpeechResultRef.current = true;
         let finalText = "";
         let interimText = "";
         for (let i = 0; i < event.results.length; i += 1) {
@@ -356,8 +375,19 @@ export default function JobSubmit({
 
       recognition.onerror = (event) => {
         const code = event?.error;
-        if (code === "network" || code === "service-not-allowed") {
-          // Brave blocks browser speech servers; fall back seamlessly to mic + Gemini transcription.
+        if (code === "not-allowed") {
+          setError("Microphone permission was denied. Allow mic access in your browser to use voice.");
+          return;
+        }
+
+        if (
+          code === "network" ||
+          code === "service-not-allowed" ||
+          code === "language-not-supported" ||
+          code === "audio-capture" ||
+          (code === "aborted" && !userStoppedRef.current)
+        ) {
+          // Browser speech service is blocked or unsupported (e.g. Brave); switch to mic + Gemini transcription.
           speechApiBlockedRef.current = true;
           switchedToFallbackRef.current = true;
           try {
@@ -370,9 +400,7 @@ export default function JobSubmit({
           return;
         }
 
-        if (code === "not-allowed") {
-          setError("Microphone permission was denied. Allow mic access in your browser to use voice.");
-        } else if (code !== "aborted" && code !== "no-speech") {
+        if (code !== "aborted" && code !== "no-speech") {
           setError("Could not capture speech. Please try again.");
         }
       };
@@ -382,6 +410,18 @@ export default function JobSubmit({
         if (switchedToFallbackRef.current || !mountedRef.current) {
           return;
         }
+
+        if (
+          !userStoppedRef.current &&
+          !gotSpeechResultRef.current &&
+          Date.now() - speechStartedAtRef.current < 2000
+        ) {
+          // SpeechRecognition exited immediately without capturing anything; fall back to mic + Gemini transcription.
+          speechApiBlockedRef.current = true;
+          startFallbackCapture();
+          return;
+        }
+
         setListeningMode(null);
         const spokenText = latestSpokenRef.current.trim();
         if (voiceAutoSendRef.current && spokenText) {
@@ -390,6 +430,7 @@ export default function JobSubmit({
       };
 
       recognitionRef.current = recognition;
+      speechStartedAtRef.current = Date.now();
       setListeningMode("speech");
       recognition.start();
     } catch {
@@ -399,6 +440,7 @@ export default function JobSubmit({
   };
 
   const stopVoiceDictation = () => {
+    userStoppedRef.current = true;
     if (listeningMode === "speech" && recognitionRef.current) {
       recognitionRef.current.stop();
     } else if (listeningMode === "fallback") {
@@ -536,9 +578,9 @@ export default function JobSubmit({
                   <div className="composer-actions-left">
                     <button
                       type="button"
-                      className={`voice-button${isListening ? " recording" : ""}${transcribing ? " transcribing" : ""}`}
+                      className={`voice-button${listeningMode === "speech" || listeningMode === "fallback" ? " recording" : ""}${transcribing || listeningMode === "starting" ? " transcribing" : ""}`}
                       onClick={isListening ? stopVoiceDictation : startVoiceDictation}
-                      disabled={loading || transcribing}
+                      disabled={loading || transcribing || listeningMode === "starting"}
                       aria-pressed={isListening}
                     >
                       {transcribing ? (
@@ -546,15 +588,22 @@ export default function JobSubmit({
                           <LoaderCircle className="button-spinner" size={14} />
                           <span>Transcribing…</span>
                         </>
-                      ) : isListening ? (
+                      ) : listeningMode === "starting" ? (
+                        <>
+                          <LoaderCircle className="button-spinner" size={14} />
+                          <span>Starting mic…</span>
+                        </>
+                      ) : listeningMode === "fallback" ? (
                         <>
                           <span className="voice-rec-dot" aria-hidden="true" />
                           <Square size={12} />
-                          <span>
-                            {listeningMode === "fallback"
-                              ? `Done · ${formatDuration(listeningSecs)}`
-                              : "Listening… Tap to stop"}
-                          </span>
+                          <span>Stop · {formatDuration(listeningSecs)}</span>
+                        </>
+                      ) : listeningMode === "speech" ? (
+                        <>
+                          <span className="voice-rec-dot" aria-hidden="true" />
+                          <Square size={12} />
+                          <span>Listening… Stop</span>
                         </>
                       ) : (
                         <>
@@ -599,6 +648,13 @@ export default function JobSubmit({
                 </div>
               </div>
 
+              {error && (
+                <div className="form-error" role="alert">
+                  <strong>Couldn’t process this instruction</strong>
+                  <span>{error}</span>
+                </div>
+              )}
+
               <div className="suggestions">
                 <span className="suggestions-label">NEED A STARTING POINT?</span>
                 <div className="suggestion-list">
@@ -637,13 +693,6 @@ export default function JobSubmit({
               <p className="field-help">
                 <CircleHelp size={13} /> Up to 3 tasks can run at once for this workspace.
               </p>
-
-              {error && (
-                <div className="form-error" role="alert">
-                  <strong>Couldn’t process this instruction</strong>
-                  <span>{error}</span>
-                </div>
-              )}
             </form>
           )}
         </section>
